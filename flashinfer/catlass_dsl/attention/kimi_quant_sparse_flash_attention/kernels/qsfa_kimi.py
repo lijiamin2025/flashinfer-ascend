@@ -157,6 +157,8 @@ def run(q, kv, ids, table, lengths, offsets, caps, scale, causal):
     span = tokens // batch if offsets is None else 0
     tensors = (query, kv.view(torch.uint8), ids, table, lengths if offsets is None else offsets,
                lengths, lengths if caps is None else caps, out, stats)
+    if heads == 96:
+        tensors = tensors + (out, stats)
     scalars = _launch_scalars(struct.pack("<d", scale), tokens, batch, span, kv.shape[0])
     constants = (width, ids.shape[-1], caps is not None, causal)
     if heads != 96:

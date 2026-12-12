@@ -3,8 +3,8 @@ import math
 
 def _validate(q, kv, indices, table, lengths, offsets, counts, scale, causal):
     import torch
-    if q.ndim != 3 or q.shape[0] not in (32, 48, 64, 128) or q.shape[1] not in (6, 12, 96) or q.shape[2] != 576:
-        raise ValueError("expected q[T,6|12|96,576], T=32|48|64|128")
+    if q.ndim != 3 or q.shape[0] not in (32, 36, 48, 64, 128) or q.shape[1] not in (6, 12, 96) or q.shape[2] != 576:
+        raise ValueError("expected q[T,6|12|96,576], T=32|36|48|64|128")
     t = q.shape[0]
     if q.dtype != torch.bfloat16 or kv.dtype != torch.uint8 or kv.ndim != 4 or tuple(kv.shape[1:]) != (128, 1, 656):
         raise ValueError("expected BF16 Q and uint8 KV[P,128,1,656]")

@@ -53,7 +53,7 @@ def _build(stage, tensors, values, constants):
 
     kernels = dict(keys=kimi_physical_keys_kernel, gather=kimi_ranked_dma_kernel, fused=kimi_fused_ranked_kernel,
                    attention=kimi_attention_kernel, attention96=kernel96)
-    bool_indices = dict(keys=(2, 3, 4), gather=(2,), fused=(2, 3, 4), attention=(2, 3, 5, 6), attention96=(2, 3))
+    bool_indices = dict(keys=(2, 3, 4), gather=(2,), fused=(2, 3, 4), attention=(2, 3, 5, 6), attention96=(2, 3, 4, 6))
     constants = tuple(bool(value) if index in bool_indices[stage] else int(value)
                       for index, value in enumerate(constants))
     scalars = tuple(tla.Float32(value) if stage.startswith("attention") and index == 0
@@ -131,6 +131,7 @@ _SOURCE = r"""/**
 #include <unordered_map>
 #include <vector>
 #include "torch_npu/csrc/core/npu/NPUFormat.h"
+#include "torch_npu/csrc/core/npu/NPUStream.h"
 
 namespace py = pybind11;
 
@@ -263,7 +264,19 @@ class Runner
             ranked = false;
         }
         const bool compact_ranks = ranked && heads != 96;
-        if (ranked && width == 2048 && tokens <= 64)
+        bool pre_resolved_96 = false;
+        if (ranked && heads == 96)
+        {
+            auto keys = at::empty({tokens, width}, original_ids.options());
+            launch("keys",
+                   {ids, table, query_offsets ? *query_offsets : lengths, lengths, caps ? *caps : lengths, keys},
+                   {double(tokens), double(batch), double(query_offsets ? 0 : tokens / batch), double(kv.size(0))},
+                   {table.size(1), width, bool(caps), causal, false}, std::min<int64_t>(tokens, 64));
+            auto sorted = at::sort(keys, -1, false);
+            ids = std::get<0>(sorted);
+            pre_resolved_96 = true;
+        }
+        else if (ranked && width == 2048 && tokens <= 64)
         {
             const int64_t slots = tokens * width;
             const int64_t workers = tokens <= 32 ? 2 : 1;
@@ -323,13 +336,36 @@ class Runner
         if (heads != 96)
         {
             constants.insert(constants.end(), {heads, q_window, compact_ranks});
+            launch("attention",
+                   {query, kv, ids, table, query_offsets ? *query_offsets : lengths, lengths, caps ? *caps : lengths,
+                    output, stats},
+                   {scale, double(tokens), double(new_batch), double(query_offsets ? 0 : tokens / new_batch),
+                    double(kv.size(0))},
+                   constants, tokens);
         }
-        launch(heads == 96 ? "attention96" : "attention",
-               {query, kv, ids, table, query_offsets ? *query_offsets : lengths, lengths, caps ? *caps : lengths,
-                output, stats},
-               {scale, double(tokens), double(new_batch), double(query_offsets ? 0 : tokens / new_batch),
-                double(kv.size(0))},
-               constants, tokens);
+        else
+        {
+            const int64_t rem96 = tokens % 32;
+            const int64_t max_tiles96 = std::max<int64_t>(1, width / 128);
+            const int64_t k_splits_96 = (rem96 > 0 && rem96 <= 16) ? std::min<int64_t>({32 / rem96, max_tiles96, int64_t(8)}) : 1;
+            const int64_t slots_96 = (k_splits_96 > 1) ? (rem96 * k_splits_96) : 0;
+            const int64_t pages96 = kv.size(0);
+            const bool reuse_l2_96 = (table.size(1) >= 16) && (pages96 <= 768) && (tokens * width >= pages96 * 512);
+            const bool disable_cache_96 = pre_resolved_96 || ((table.size(1) >= 16) && !reuse_l2_96);
+            constants.push_back(pre_resolved_96);
+            constants.push_back(k_splits_96);
+            constants.push_back(disable_cache_96);
+            auto partial_o = (k_splits_96 > 1) ? at::empty({slots_96, 96, 512}, q.options().dtype(at::kFloat)) : output;
+            auto partial_stats = (k_splits_96 > 1) ? at::empty({2, slots_96, 96}, q.options().dtype(at::kFloat)) : stats;
+            const int64_t blocks96 = (k_splits_96 > 1) ? std::max<int64_t>(tokens, slots_96) : tokens;
+            launch("attention96",
+                   {query, kv, ids, table, query_offsets ? *query_offsets : lengths, lengths, caps ? *caps : lengths,
+                    output, stats, partial_o, partial_stats},
+                   {scale, double(tokens), double(new_batch), double(query_offsets ? 0 : tokens / new_batch),
+                    double(kv.size(0))},
+                   constants, blocks96);
+
+        }
         ++calls_;
         return py::make_tuple(output, stats.slice(0, 0, 1), stats.slice(0, 1, 2));
     }
@@ -413,7 +449,11 @@ class Runner
         }
         // Keep the public executor's per-invocation device, current-stream,
         // debug and submission path. No runtime handle is cached or bypassed.
-        plan->executor(py::bytes(payload),
+        // Query after any queued Torch producers and on every launch. The
+        // public executor keeps its device/debug/launch path and consumes
+        // this explicit current stream through its public as_stream API.
+        const auto stream = c10_npu::getCurrentNPUStream(tensors.front().get_device()).stream();
+        plan->executor(py::bytes(payload), py::arg("stream") = reinterpret_cast<uintptr_t>(stream),
                        py::arg("block_num") =
                            ((stage == "attention" || stage == "attention96") ? std::min(blocks, plan->cores) : blocks));
         ++launches_;

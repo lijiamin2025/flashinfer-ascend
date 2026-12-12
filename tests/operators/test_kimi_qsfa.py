@@ -17,6 +17,16 @@ def test_t_is_total_queries_and_b_can_exceed_t():
     with pytest.raises(ValueError, match="offsets"):
         _validate(*args, 576 ** -.5, True)
 
+def test_validate_accepts_t36_h96():
+    q = torch.empty((36, 96, 576), dtype=torch.bfloat16)
+    kv = torch.empty((16, 128, 1, 656), dtype=torch.uint8)
+    indices = torch.empty((36, 2048), dtype=torch.int32)
+    table = torch.empty((9, 8), dtype=torch.int32)
+    lengths = torch.empty(9, dtype=torch.int32)
+    offsets = torch.empty(10, dtype=torch.int32)
+    counts = torch.empty(36, dtype=torch.int32)
+    _validate(q, kv, indices, table, lengths, offsets, counts, 576 ** -.5, True)
+
 @pytest.mark.parametrize("heads", [6,12,96])
 def test_golden_empty_and_repeated_equal_values(heads):
     records = torch.zeros((3,656), dtype=torch.uint8)
