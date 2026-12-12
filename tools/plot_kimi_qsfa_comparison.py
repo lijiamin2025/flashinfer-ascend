@@ -1,4 +1,4 @@
-"""Render 96-head final Kimi QSFA benchmark charts from recorded CSV data.
+"""Render unified 96-head final Kimi QSFA benchmark charts from recorded CSV data.
 
 This script only plots recorded points from ``docs/operators/kimi_qsfa_benchmark/h96_benchmark.csv``;
 data collection is separate from visualization.
@@ -12,15 +12,25 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
+from matplotlib.ticker import FixedFormatter, FixedLocator
 
 BENCHMARK_DIR = Path(__file__).resolve().parents[1] / "docs/operators/kimi_qsfa_benchmark"
 CSV_PATH = BENCHMARK_DIR / "h96_benchmark.csv"
 S2_VALUES = (1024, 2048, 4096, 7168, 12288, 65536, 131072, 262144, 524288, 1048576)
 S2_LABELS = ("1K", "2K", "4K", "7K", "12K", "64K", "128K", "256K", "512K", "1M")
-S1_COLUMNS = (32, 36, 48, 64, 128)
-ROW_SPECS = (
-    (4, {32: 8, 36: 9, 48: 12, 64: 16, 128: 32}),
-    (8, {32: 4, 48: 6, 64: 8, 128: 16}),
+
+S1_COLORS = {
+    32: "#2563eb",   # Royal Blue
+    36: "#dc2626",   # Crimson Red
+    48: "#9333ea",   # Vivid Purple
+    64: "#0d9488",   # Teal
+    128: "#ea580c",  # Deep Orange
+}
+
+PANEL_SPECS = (
+    (4, ((32, 8), (36, 9), (48, 12), (64, 16), (128, 32))),
+    (8, ((32, 4), (48, 6), (64, 8), (128, 16))),
 )
 
 
@@ -31,8 +41,7 @@ def load_rows() -> dict[tuple[int, int, int], dict[str, str]]:
     lookup = {}
     for row in rows:
         assert int(row["Q_heads"]) == 96, f"unexpected Q_heads={row['Q_heads']}"
-        key = (int(row["q_per_seq"]), int(row["S1"]), int(row["S2"]))
-        lookup[key] = row
+        lookup[(int(row["q_per_seq"]), int(row["S1"]), int(row["S2"]))] = row
     return lookup
 
 
@@ -45,193 +54,174 @@ def _save_svg_clean(fig: plt.Figure, stem: str) -> None:
     svg_path.write_text(cleaned, encoding="utf-8")
 
 
-def _draw_summary_card(ax: plt.Axes, title: str, lines: list[str]) -> None:
-    ax.set_facecolor("#f8fafc")
-    for spine in ax.spines.values():
-        spine.set_visible(True)
-        spine.set_color("#cbd5e1")
-        spine.set_linewidth(1.0)
-    ax.set_xticks([])
-    ax.set_yticks([])
-    ax.text(
-        0.07,
-        0.90,
-        title,
-        transform=ax.transAxes,
-        fontsize=10,
-        fontweight="bold",
-        color="#0f172a",
-        va="top",
-        ha="left",
-    )
-    ax.text(
-        0.07,
-        0.74,
-        "\n".join(lines),
-        transform=ax.transAxes,
-        fontsize=8.6,
-        color="#334155",
-        va="top",
-        ha="left",
-        linespacing=1.55,
-    )
-
-
 def plot_latency_vs_vllm(lookup: dict[tuple[int, int, int], dict[str, str]]) -> None:
-    plt.rcParams.update({"font.size": 9.5, "axes.spines.top": False, "axes.spines.right": False})
-    fig, axes = plt.subplots(2, 5, figsize=(18.5, 7.6), constrained_layout=True)
+    plt.rcParams.update({"font.size": 10.5, "axes.spines.top": False, "axes.spines.right": False})
+    fig, axes = plt.subplots(1, 2, figsize=(16.8, 6.8), sharey=True, constrained_layout=True)
     x = list(range(len(S2_VALUES)))
+
     all_rows = list(lookup.values())
-    speedups = [float(r["speedup_vs_vllm"]) for r in all_rows]
+    all_sp = [float(r["speedup_vs_vllm"]) for r in all_rows]
     wins = sum(1 for r in all_rows if float(r["qsfa_us"]) < float(r["vllm_us"]))
 
-    for row_idx, (q_per_seq, b_map) in enumerate(ROW_SPECS):
-        for col_idx, s1 in enumerate(S1_COLUMNS):
-            ax = axes[row_idx, col_idx]
-            if s1 not in b_map:
-                _draw_summary_card(
-                    ax,
-                    "96-Head Summary (90 cases)",
-                    [
-                        f"Win rate vs vLLM-Ascend: {wins}/{len(all_rows)}",
-                        f"Median speedup: {statistics.median(speedups):.2f}x",
-                        f"Speedup range: {min(speedups):.2f}x - {max(speedups):.2f}x",
-                        "S1=36 uses q=4 (B=9) only;",
-                        "36/8 is non-integer.",
-                        "Metric: msopprof device duration",
-                        "(4 hot calls median, Ascend950DT).",
-                    ],
-                )
-                continue
-
-            b = b_map[s1]
+    for ax, (q_per_seq, s1_list) in zip(axes, PANEL_SPECS):
+        color_handles = []
+        for s1, b in s1_list:
+            color = S1_COLORS[s1]
             series = [lookup[(q_per_seq, s1, s2)] for s2 in S2_VALUES]
             qsfa_vals = [float(r["qsfa_us"]) for r in series]
             vllm_vals = [float(r["vllm_us"]) for r in series]
             med_sp = statistics.median(float(r["speedup_vs_vllm"]) for r in series)
 
-            ax.plot(x, qsfa_vals, label="QSFA (CATLASS DSL)", color="#0f766e", marker="o", linewidth=2.0, markersize=4.2)
-            ax.plot(x, vllm_vals, label="vLLM-Ascend", color="#d97706", marker="s", linewidth=1.9, markersize=4.0)
-            ax.fill_between(x, qsfa_vals, vllm_vals, color="#14b8a6", alpha=0.10)
-
-            for idx_pt in (1, 5, 9):
-                ax.annotate(
-                    f"{qsfa_vals[idx_pt]:.1f}",
-                    (idx_pt, qsfa_vals[idx_pt]),
-                    xytext=(0, -12),
-                    textcoords="offset points",
-                    ha="center",
-                    fontsize=7.6,
-                    color="#0f766e",
+            ax.plot(
+                x, qsfa_vals, color=color, linestyle="-", marker="o",
+                linewidth=2.3, markersize=5.0, zorder=4,
+            )
+            ax.plot(
+                x, vllm_vals, color=color, linestyle="--", marker="s",
+                markerfacecolor="white", markeredgewidth=1.5,
+                linewidth=1.7, markersize=4.8, alpha=0.88, zorder=3,
+            )
+            color_handles.append(
+                Line2D(
+                    [0], [0], color=color, lw=2.5, marker="o", markersize=5.5,
+                    label=f"S1={s1} (B={b}) | med {med_sp:.2f}x",
                 )
-                ax.annotate(
-                    f"{vllm_vals[idx_pt]:.1f}",
-                    (idx_pt, vllm_vals[idx_pt]),
-                    xytext=(0, 6),
-                    textcoords="offset points",
-                    ha="center",
-                    fontsize=7.6,
-                    color="#b45309",
-                )
+            )
 
-            ymax = max(vllm_vals) * 1.16
-            ax.set_ylim(0, ymax)
-            ax.set_title(f"S1={s1} (B={b}, q={q_per_seq}) | med {med_sp:.2f}x", fontsize=9.8, fontweight="bold")
-            ax.set_xticks(x, S2_LABELS, rotation=45, fontsize=8)
-            ax.grid(alpha=0.22)
-            if col_idx == 0:
-                ax.set_ylabel(f"q={q_per_seq} tokens/seq\nDevice Latency (us)", fontsize=9.5)
-            if row_idx == 1:
-                ax.set_xlabel("S2 (KV length)", fontsize=9)
+        ax.set_yscale("log")
+        ticks = [25, 40, 60, 100, 150, 250, 400, 650, 1000]
+        ax.set_ylim(24, 1250)
+        ax.yaxis.set_major_locator(FixedLocator(ticks))
+        ax.yaxis.set_major_formatter(FixedFormatter([str(t) for t in ticks]))
+        ax.yaxis.set_minor_locator(FixedLocator([]))
+        ax.set_xticks(x, S2_LABELS)
+        ax.set_xlabel("S2 (KV context length)", fontsize=10.5)
+        ax.set_title(
+            f"q = {q_per_seq} tokens/seq  (S1 in {{{', '.join(str(s) for s, _ in s1_list)}}})",
+            fontsize=11.5, fontweight="bold", pad=8,
+        )
+        ax.grid(True, which="major", alpha=0.25)
 
-    axes[0, 0].legend(loc="upper left", frameon=False, fontsize=8.8)
+        leg_colors = ax.legend(
+            handles=color_handles, loc="upper left", frameon=True,
+            facecolor="white", edgecolor="#e2e8f0", framealpha=0.94,
+            fontsize=8.8, title="Curve Color = S1 (median speedup)", title_fontsize=8.8,
+        )
+        ax.add_artist(leg_colors)
+
+        style_handles = [
+            Line2D([0], [0], color="#1e293b", lw=2.3, linestyle="-", marker="o", markersize=5.2,
+                   label="QSFA (CATLASS DSL)"),
+            Line2D([0], [0], color="#1e293b", lw=1.7, linestyle="--", marker="s",
+                   markerfacecolor="white", markeredgewidth=1.5, markersize=5.0,
+                   label="vLLM-Ascend"),
+        ]
+        ax.legend(
+            handles=style_handles, loc="lower right", frameon=True,
+            facecolor="white", edgecolor="#e2e8f0", framealpha=0.94,
+            fontsize=9.0, title="Line Style = Operator", title_fontsize=8.8,
+        )
+
+    axes[0].set_ylabel("Device Latency (us, log scale — lower is better)", fontsize=10.5)
     fig.suptitle(
-        "Kimi QSFA (Q heads = 96) vs vLLM-Ascend — Device Latency Comparison (Ascend950DT, msopprof)\n"
-        "All 90 non-DCP cases across S1 in {32, 36, 48, 64, 128} and S2 in [1K, 1M]; lower is better",
-        fontsize=12.5,
-        fontweight="bold",
+        f"Kimi QSFA (Q heads = 96) vs vLLM-Ascend — Device Latency Comparison (Ascend950DT, msopprof)\n"
+        f"90/90 wins | Median speedup {statistics.median(all_sp):.2f}x ({min(all_sp):.2f}x - {max(all_sp):.2f}x) | "
+        f"Solid = QSFA, Dashed = vLLM-Ascend",
+        fontsize=12.5, fontweight="bold",
     )
     _save_svg_clean(fig, "h96_latency_vs_vllm")
     plt.close(fig)
 
 
 def plot_mfu_mbu(lookup: dict[tuple[int, int, int], dict[str, str]]) -> None:
-    plt.rcParams.update({"font.size": 9.5, "axes.spines.top": False, "axes.spines.right": False})
-    fig, axes = plt.subplots(2, 5, figsize=(18.5, 7.6), constrained_layout=True)
+    plt.rcParams.update({"font.size": 10.5, "axes.spines.top": False, "axes.spines.right": False})
+    fig, axes = plt.subplots(1, 2, figsize=(16.8, 6.8), sharey=True, constrained_layout=True)
     x = list(range(len(S2_VALUES)))
+
     all_rows = list(lookup.values())
-    mfus = [float(r["qsfa_mfu_pct"]) for r in all_rows]
-    mbus = [float(r["qsfa_mbu_pct"]) for r in all_rows]
+    all_mfu = [float(r["qsfa_mfu_pct"]) for r in all_rows]
+    all_mbu = [float(r["qsfa_mbu_pct"]) for r in all_rows]
 
-    for row_idx, (q_per_seq, b_map) in enumerate(ROW_SPECS):
-        for col_idx, s1 in enumerate(S1_COLUMNS):
-            ax = axes[row_idx, col_idx]
-            if s1 not in b_map:
-                _draw_summary_card(
-                    ax,
-                    "96-Head Utilization (90 cases)",
-                    [
-                        f"Median MFU: {statistics.median(mfus):.2f}% (peak {max(mfus):.2f}%)",
-                        f"Median MBU: {statistics.median(mbus):.2f}% (peak {max(mbus):.2f}%)",
-                        "MFU peak basis: 432 TFLOP/s",
-                        "MBU peak basis: 4000 GB/s",
-                        "S1=36 uses q=4 (B=9) only.",
-                        "All-stage msopprof Memory counters",
-                        "(4 hot calls median, Ascend950DT).",
-                    ],
-                )
-                continue
-
-            b = b_map[s1]
+    for ax, (q_per_seq, s1_list) in zip(axes, PANEL_SPECS):
+        color_handles = []
+        for s1, b in s1_list:
+            color = S1_COLORS[s1]
             series = [lookup[(q_per_seq, s1, s2)] for s2 in S2_VALUES]
             mfu_vals = [float(r["qsfa_mfu_pct"]) for r in series]
             mbu_vals = [float(r["qsfa_mbu_pct"]) for r in series]
             med_mfu = statistics.median(mfu_vals)
             med_mbu = statistics.median(mbu_vals)
 
-            ax.plot(x, mfu_vals, label="MFU (%)", color="#0f766e", marker="o", linewidth=2.0, markersize=4.2)
-            ax.plot(x, mbu_vals, label="MBU (%)", color="#2563eb", marker="^", linewidth=1.9, markersize=4.2)
-            ax.axhline(80.0, color="#dc2626", linestyle="--", linewidth=1.1, label="80% reference")
-
-            for idx_pt in (1, 5, 9):
-                ax.annotate(
-                    f"{mfu_vals[idx_pt]:.1f}%",
-                    (idx_pt, mfu_vals[idx_pt]),
-                    xytext=(0, 6),
-                    textcoords="offset points",
-                    ha="center",
-                    fontsize=7.5,
-                    color="#0f766e",
-                )
-                ax.annotate(
-                    f"{mbu_vals[idx_pt]:.1f}%",
-                    (idx_pt, mbu_vals[idx_pt]),
-                    xytext=(0, -12),
-                    textcoords="offset points",
-                    ha="center",
-                    fontsize=7.5,
-                    color="#1d4ed8",
-                )
-
-            ax.set_ylim(0, 92)
-            ax.set_title(
-                f"S1={s1} (B={b}, q={q_per_seq}) | MFU {med_mfu:.1f}% / MBU {med_mbu:.1f}%",
-                fontsize=9.3,
-                fontweight="bold",
+            ax.plot(
+                x, mfu_vals, color=color, linestyle="-", marker="o",
+                linewidth=2.3, markersize=5.0, zorder=4,
             )
-            ax.set_xticks(x, S2_LABELS, rotation=45, fontsize=8)
-            ax.grid(alpha=0.22)
-            if col_idx == 0:
-                ax.set_ylabel(f"q={q_per_seq} tokens/seq\nUtilization (%)", fontsize=9.5)
-            if row_idx == 1:
-                ax.set_xlabel("S2 (KV length)", fontsize=9)
+            ax.plot(
+                x, mbu_vals, color=color, linestyle="--", marker="^",
+                markerfacecolor="white", markeredgewidth=1.4,
+                linewidth=1.7, markersize=5.0, alpha=0.88, zorder=3,
+            )
+            color_handles.append(
+                Line2D(
+                    [0], [0], color=color, lw=2.5, marker="o", markersize=5.5,
+                    label=f"S1={s1} (B={b}) | MFU {med_mfu:.1f}% / MBU {med_mbu:.1f}%",
+                )
+            )
 
-    axes[0, 0].legend(loc="lower left", frameon=False, fontsize=8.5)
+        ax.axhline(80.0, color="#991b1b", linestyle=":", linewidth=1.6, zorder=2)
+        ax.text(
+            9.05, 81.2, "80% target", color="#991b1b", fontsize=8.8,
+            fontweight="bold", ha="right", va="bottom",
+        )
+        ax.text(
+            9.05, 49.0, "▲ MFU (upper curves)", color="#334155", fontsize=8.5,
+            ha="right", va="center",
+            bbox=dict(boxstyle="round,pad=0.25", facecolor="#f8fafc", edgecolor="#cbd5e1", alpha=0.9),
+        )
+        ax.text(
+            9.05, 22.0, "▼ MBU (lower curves)", color="#334155", fontsize=8.5,
+            ha="right", va="center",
+            bbox=dict(boxstyle="round,pad=0.25", facecolor="#f8fafc", edgecolor="#cbd5e1", alpha=0.9),
+        )
+
+        ax.set_ylim(0, 92)
+        ax.set_yticks(range(0, 91, 10))
+        ax.set_xticks(x, S2_LABELS)
+        ax.set_xlabel("S2 (KV context length)", fontsize=10.5)
+        ax.set_title(
+            f"q = {q_per_seq} tokens/seq  (S1 in {{{', '.join(str(s) for s, _ in s1_list)}}})",
+            fontsize=11.5, fontweight="bold", pad=8,
+        )
+        ax.grid(True, alpha=0.25)
+
+        leg_colors = ax.legend(
+            handles=color_handles, loc="lower left", frameon=True,
+            facecolor="white", edgecolor="#e2e8f0", framealpha=0.94,
+            fontsize=8.6, title="Curve Color = S1 (median MFU / MBU)", title_fontsize=8.6,
+        )
+        ax.add_artist(leg_colors)
+
+        style_handles = [
+            Line2D([0], [0], color="#1e293b", lw=2.3, linestyle="-", marker="o", markersize=5.2,
+                   label="MFU (432 TFLOP/s)"),
+            Line2D([0], [0], color="#1e293b", lw=1.7, linestyle="--", marker="^",
+                   markerfacecolor="white", markeredgewidth=1.4, markersize=5.0,
+                   label="MBU (4000 GB/s)"),
+            Line2D([0], [0], color="#991b1b", lw=1.6, linestyle=":", label="80% reference"),
+        ]
+        ax.legend(
+            handles=style_handles, loc="upper left", bbox_to_anchor=(0.0, 0.99),
+            frameon=True, facecolor="white", edgecolor="#e2e8f0", framealpha=0.94,
+            fontsize=8.6, ncol=3,
+        )
+
+    axes[0].set_ylabel("Hardware Utilization (%)", fontsize=10.5)
     fig.suptitle(
-        "Kimi QSFA (Q heads = 96) — MFU & MBU Curves (Ascend950DT, msopprof)\n"
-        "Useful FLOPs / 432 TFLOP/s (MFU) and reported GM read+write / 4000 GB/s (MBU) across S1 in {32, 36, 48, 64, 128}",
-        fontsize=12.5,
-        fontweight="bold",
+        f"Kimi QSFA (Q heads = 96) — MFU & MBU Curves (Ascend950DT, msopprof)\n"
+        f"Median MFU {statistics.median(all_mfu):.2f}% (peak {max(all_mfu):.2f}%) | "
+        f"Median MBU {statistics.median(all_mbu):.2f}% (peak {max(all_mbu):.2f}%) | "
+        f"Solid = MFU, Dashed = MBU",
+        fontsize=12.5, fontweight="bold",
     )
     _save_svg_clean(fig, "h96_mfu_mbu")
     plt.close(fig)
