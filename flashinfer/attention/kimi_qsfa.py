@@ -3,8 +3,8 @@ import math
 
 def _validate(q, kv, indices, table, lengths, offsets, counts, scale, causal):
     import torch
-    if q.ndim != 3 or q.shape[0] not in (32, 36, 48, 64, 128) or q.shape[1] not in (6, 12, 96) or q.shape[2] != 576:
-        raise ValueError("expected q[T,6|12|96,576], T=32|36|48|64|128")
+    if q.ndim != 3 or not 1 <= q.shape[0] <= 256 or q.shape[1] not in (6, 12, 96) or q.shape[2] != 576:
+        raise ValueError("expected q[T,6|12|96,576], 1 <= T <= 256")
     t = q.shape[0]
     if q.dtype != torch.bfloat16 or kv.dtype != torch.uint8 or kv.ndim != 4 or tuple(kv.shape[1:]) != (128, 1, 656):
         raise ValueError("expected BF16 Q and uint8 KV[P,128,1,656]")
@@ -25,6 +25,7 @@ def kimi_quant_sparse_flash_attention(q, kv, indices, table, lengths, offsets, c
                                       *, causal=True, backend="catlass_dsl", kernel_id=None):
     """Return BF16 attention[T,H,512] and FP32 max/sum[1,T,H].
 
+    T (S1) is the total TND query count, from 1 through 256 inclusive.
     KV records contain FP8[512], BF16 RoPE[64], FP32 scales[4]. Offsets are
     nondecreasing cumulative TND query lengths, including zero-query sequences.
     counts specifies each query's valid sparse prefix, with trailing -1 padding.

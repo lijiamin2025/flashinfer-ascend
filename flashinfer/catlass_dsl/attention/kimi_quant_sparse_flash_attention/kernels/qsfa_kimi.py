@@ -107,7 +107,7 @@ def kimi_attention_kernel(
                 first = first + live_heads - HEAD_TILE if tail else first
             else:
                 first = token * HEAD_TILE
-                tail = tla.Int32(0)
+                tail = tla.Bool(False)
             prefix = _mode2_query_prefix(bufs, 2, False, HEAD_TILE)
             _mode2_fetch_query(sync, q_l1, prefix, q, 0, HEAD_TILE, first)
             _mode2_install_query(sync, bufs, prefix)

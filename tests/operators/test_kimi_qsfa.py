@@ -17,6 +17,28 @@ def test_t_is_total_queries_and_b_can_exceed_t():
     with pytest.raises(ValueError, match="offsets"):
         _validate(*args, 576 ** -.5, True)
 
+@pytest.mark.parametrize("heads", [6, 12, 96])
+def test_public_query_range(heads):
+    from flashinfer.attention.kimi_qsfa import kimi_quant_sparse_flash_attention
+
+    for t in range(258):
+        with torch.device("meta"):
+            args = (
+                torch.empty((t, heads, 576), dtype=torch.bfloat16),
+                torch.empty((8, 128, 1, 656), dtype=torch.uint8),
+                torch.empty((t, 2048), dtype=torch.int32),
+                torch.empty((1, 8), dtype=torch.int32),
+                torch.empty(1, dtype=torch.int32),
+                torch.empty(2, dtype=torch.int32),
+                torch.empty(t, dtype=torch.int32),
+            )
+        if t in (0, 257):
+            with pytest.raises(ValueError, match="1 <= T <= 256"):
+                kimi_quant_sparse_flash_attention(*args)
+        else:
+            _validate(*args, 576 ** -.5, True)
+
+
 def test_validate_accepts_t36_h96():
     q = torch.empty((36, 96, 576), dtype=torch.bfloat16)
     kv = torch.empty((16, 128, 1, 656), dtype=torch.uint8)
