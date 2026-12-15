@@ -23,6 +23,7 @@ class GmmTilingParams:
     experts: tla.Constexpr[int] = 28
     use_bf16: tla.Constexpr[bool] = False
     trim_tail: tla.Constexpr[bool] = False
+    core_count: tla.Constexpr[int] = 32
     tn: tla.Constexpr[int] = 128
     tk: tla.Constexpr[int] = 128
 
@@ -698,10 +699,14 @@ def grouped_situ_fixed_kernel(
     c0 = 0
     c1 = 1
     tm = _tiling.tm
+    # For two or more row waves, divide each expert's 24 columns by (column, wave parity).
+    # This gives adjacent cores 21 tiles each across two waves with 14 experts.
+    paired_waves = _tiling.experts == 14 and _tiling.trim_tail
+    slots_per_expert = 48 if paired_waves else 24
     half = ((tm + 31) // 32) * 16
     k_dim = 3584
     n_out = 3072
-    group_cnt = group_list.origin_shape[0]
+    group_cnt = _tiling.experts
     grid_n = (n_out + 128 - 1) // 128
     emax = 8
     clamp_value = 448.0
@@ -754,7 +759,7 @@ def grouped_situ_fixed_kernel(
         head_copied = tla.flag("a_head_cached", tla.pipes.MTE1, tla.pipes.MTE2)
         scale_free = tla.flag("activation_scale_free", tla.pipes.MTE1, tla.pipes.MTE2)
         with tla.cube():
-            core_num = tla.arch.block_num()
+            core_num = _tiling.core_count
             core_idx = tla.arch.block_idx()
             start_core_idx = c0
             m_start = c0
@@ -857,16 +862,12 @@ def grouped_situ_fixed_kernel(
                                     tla.make_shape(33792), tla.make_stride(1), layoutTag=tla.arch.VectorLayout
                                 )
                                 tile_id = g * 24 + source_col
-                                physical = (
-                                    (
-                                        ((tile_id // (21 * core_num) * 21 + tile_id % 21) * 4 + kk // 7) * core_num
-                                        + tile_id // 21 % core_num
-                                    )
-                                    * 7
-                                    + kk % 7
-                                ) * 33792
                                 if tla.const_expr(_tiling.experts == 14):
                                     physical = (tile_id * 28 + kk) * 33792
+                                else:
+                                    # The 28-expert pack assigns 21 consecutive columns to each core.
+                                    panel = (tile_id - core_idx * 21) * 4 + kk // 7
+                                    physical = ((panel * core_num + core_idx) * 7 + kk % 7) * 33792
                                 src = tla.make_tensor(gm_b.ptr + physical, pl)
                                 dst = tla.make_tensor(l1panel + (kk % 4) * 33792, pl)
                                 tla.copy(dst, src, cache_policy=tla.params.CachePolicy.DISABLE)
@@ -1214,7 +1215,7 @@ def grouped_situ_fixed_kernel(
         a_slot0 = tla.flag("a_slot0", tla.pipes.MTE1, tla.pipes.MTE2)
         a_slot1 = tla.flag("a_slot1", tla.pipes.MTE1, tla.pipes.MTE2)
         with tla.cube():
-            core_num = tla.arch.block_num()
+            core_num = _tiling.core_count
             core_idx = tla.arch.block_idx()
             start_core_idx = c0
             m_start = c0
@@ -1234,8 +1235,8 @@ def grouped_situ_fixed_kernel(
             tla.set_flag(pf_free3)
             tla.set_flag(l0_free_p0)
             tla.set_flag(l0_free_p1)
-            first_e = (core_idx * group_cnt * 24 // core_num) // 24
-            last_e = ((core_idx + 1) * group_cnt * 24 // core_num - 1) // 24
+            first_e = (core_idx * group_cnt * slots_per_expert // core_num) // slots_per_expert
+            last_e = ((core_idx + 1) * group_cnt * slots_per_expert // core_num - 1) // slots_per_expert
             if tla.const_expr(cumulative):
                 if first_e > 0:
                     m_start = group_list[first_e - 1].to(tla.Int32)
@@ -1277,18 +1278,32 @@ def grouped_situ_fixed_kernel(
                             layoutTag=tla.arch.ColMajorMxScaleB,
                         ),
                     )
-                    col0 = core_idx * group_cnt * 24 // core_num - g * 24
-                    if col0 < 0:
-                        col0 = c0
-                    col_end = (core_idx + 1) * group_cnt * 24 // core_num - g * 24
-                    col_end = min(col_end, 24)
-                    owned_cols = col_end - col0
-                    first = c0
-                    last = grid_m * owned_cols
+                    slot_begin = max(core_idx * group_cnt * slots_per_expert // core_num - g * slots_per_expert, 0)
+                    slot_end = min(
+                        (core_idx + 1) * group_cnt * slots_per_expert // core_num - g * slots_per_expert,
+                        slots_per_expert,
+                    )
+                    slots = slot_end - slot_begin
+                    last = grid_m * slots
+                    if tla.const_expr(paired_waves):
+                        even_begin = (slot_begin + 1) // 2
+                        even_end = (slot_end + 1) // 2
+                        even_count = even_end - even_begin
+                        last = (grid_m // 2) * slots + (grid_m % 2) * even_count
                     prefetched = False
-                    for owned in tla.range(first, last):
-                        block_row = owned // owned_cols
-                        block_col = col0 + owned % owned_cols
+                    for owned in tla.range(c0, last):
+                        block_row = owned // slots
+                        lane = owned % slots
+                        block_col = slot_begin + lane
+                        col_end = slot_end
+                        if tla.const_expr(paired_waves):
+                            block_row = block_row * 2
+                            block_col = even_begin + lane
+                            col_end = even_end
+                            if lane >= even_count:
+                                block_row = block_row + 1
+                                block_col = slot_begin // 2 + lane - even_count
+                                col_end = slot_end // 2
                         k_tiles = 28
                         local_rows = current_m - block_row * tm
                         local_rows = min(local_rows, tm)
@@ -1300,7 +1315,7 @@ def grouped_situ_fixed_kernel(
                         sid1 = (produced * 2 + 1) % c_slots
                         ca = tla.make_tensor(l0c_act + sid0 * tm * 128, tail_c_layout)
                         cb = tla.make_tensor(l0c_act + sid1 * tm * 128, tail_c_layout)
-                        fetch_next = owned % owned_cols + 1 < owned_cols
+                        fetch_next = block_col + 1 < col_end
                         begin = c0
                         if prefetched:
                             begin = 1
@@ -1327,16 +1342,12 @@ def grouped_situ_fixed_kernel(
                                     tla.make_shape(33792), tla.make_stride(1), layoutTag=tla.arch.VectorLayout
                                 )
                                 tile_id = g * 24 + source_col
-                                physical = (
-                                    (
-                                        ((tile_id // (21 * core_num) * 21 + tile_id % 21) * 4 + kk // 7) * core_num
-                                        + tile_id // 21 % core_num
-                                    )
-                                    * 7
-                                    + kk % 7
-                                ) * 33792
                                 if tla.const_expr(_tiling.experts == 14):
                                     physical = (tile_id * 28 + kk) * 33792
+                                else:
+                                    # The 28-expert pack assigns 21 consecutive columns to each core.
+                                    panel = (tile_id - core_idx * 21) * 4 + kk // 7
+                                    physical = ((panel * core_num + core_idx) * 7 + kk % 7) * 33792
                                 src = tla.make_tensor(gm_b.ptr + physical, pl)
                                 dst = tla.make_tensor(l1panel + (kk % 4) * 33792, pl)
                                 tla.copy(dst, src, cache_policy=tla.params.CachePolicy.DISABLE)
@@ -1648,7 +1659,7 @@ def grouped_situ_fixed_kernel(
             tla.wait_flag(cf2)
     with tla.vector():
         tla.arch.set_ctrl(tla.params.CTRLValue(saturation_strategy=tla.params.OverrideStrategy.USE_API))
-        core_num = tla.arch.block_num()
+        core_num = _tiling.core_count
         core_idx = tla.arch.block_idx()
         sub_idx = tla.arch.sub_block_idx()
         start_core_idx = c0
@@ -1688,8 +1699,8 @@ def grouped_situ_fixed_kernel(
             tla.make_layout(tla.make_shape(half, 128), tla.make_stride(128, 1), layoutTag=tla.arch.RowMajor),
         )
         ub_sy_half = tla.make_tensor_like(ub_sy, sy_ref, tla.arch.RowMajor)
-        first_e = (core_idx * group_cnt * 24 // core_num) // 24
-        last_e = ((core_idx + 1) * group_cnt * 24 // core_num - 1) // 24
+        first_e = (core_idx * group_cnt * slots_per_expert // core_num) // slots_per_expert
+        last_e = ((core_idx + 1) * group_cnt * slots_per_expert // core_num - 1) // slots_per_expert
         if tla.const_expr(cumulative):
             if first_e > 0:
                 m_start = group_list[first_e - 1].to(tla.Int32)
@@ -1705,20 +1716,30 @@ def grouped_situ_fixed_kernel(
             if current_m > 0:
                 grid_m = (current_m + tm - 1) // tm
                 mn_blocks = grid_m * grid_n
-                col0 = core_idx * group_cnt * 24 // core_num - g * 24
-                if col0 < 0:
-                    col0 = c0
-                col_end = (core_idx + 1) * group_cnt * 24 // core_num - g * 24
-                col_end = min(col_end, 24)
-                owned_cols = col_end - col0
-                first = c0
-                last = grid_m * owned_cols
+                slot_begin = max(core_idx * group_cnt * slots_per_expert // core_num - g * slots_per_expert, 0)
+                slot_end = min(
+                    (core_idx + 1) * group_cnt * slots_per_expert // core_num - g * slots_per_expert, slots_per_expert
+                )
+                slots = slot_end - slot_begin
+                last = grid_m * slots
+                if tla.const_expr(paired_waves):
+                    even_begin = (slot_begin + 1) // 2
+                    even_end = (slot_end + 1) // 2
+                    even_count = even_end - even_begin
+                    last = (grid_m // 2) * slots + (grid_m % 2) * even_count
                 if g > last_e:
-                    owned_cols = c1
+                    slots = c1
                     last = c1
-                for owned in tla.range(first, last):
-                    block_row = owned // owned_cols
-                    block_col = col0 + owned % owned_cols
+                for owned in tla.range(c0, last):
+                    block_row = owned // slots
+                    lane = owned % slots
+                    block_col = slot_begin + lane
+                    if tla.const_expr(paired_waves):
+                        block_row = block_row * 2
+                        block_col = even_begin + lane
+                        if lane >= even_count:
+                            block_row = block_row + 1
+                            block_col = slot_begin // 2 + lane - even_count
                     out_row = m_start + block_row * tm + sub_idx * half
                     has_block = g <= last_e
                     rows = current_m - block_row * tm - sub_idx * half
@@ -2018,8 +2039,7 @@ def run(x, x_scale, weight, weight_scale, group_list, group_list_type=1, beta=4.
                 options="--npu-arch 3510",
             )
             _COMPILED[key] = artifact
-        cores = 32
-        artifact(*args, block_num=cores, stream=stream.npu_stream)
+        artifact(*args, block_num=tiling.core_count, stream=stream.npu_stream)
     return out, scales.view(torch.float8_e8m0fnu)
 
 

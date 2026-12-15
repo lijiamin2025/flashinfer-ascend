@@ -3093,7 +3093,7 @@ def _decode_schedule(rows, experts=28):
         if rows <= 224:
             return grouped_situ_e14_m16_balanced_kernel, ()
         if tile_rows == 32:
-            return grouped_situ_e14_m32_balanced_kernel, (32, 14, False, False, 3, 2, 9, 8192, 4096)
+            return grouped_situ_e14_m32_balanced_kernel, (32, 14, True, False, 3, 2, 9, 8192, 4096)
         if tile_rows == 48:
             return grouped_situ_e14_multirow_balanced_kernel, (48, 8, 20, True, 8192, 4096, 2, 9, False)
         if tile_rows == 64:
