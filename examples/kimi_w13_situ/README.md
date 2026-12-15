@@ -96,6 +96,8 @@ y, y_scale = torch.ops._C_ascend.grouped_matmul_situ_quant_catlass(
 
 ## 固定 M 采样复测（32～4K）
 
+14 专家在 M=2017–2240 使用 FP32 暂存路径。M=2048 的两次独立同卡对照分别节省 1.85 µs 和 2.09 µs。[1K / 2K 分析、数据与图表](benchmarks/performance_mid_m.md)
+
 按 M=32、64、128、256、512、1024、2048、4096 对 14 / 28 专家重新采集，共 16 个性能点。全部使用同一张空闲卡，`msopprof` 每项 8 次取后 5 次均值；本轮 32 项两路输出逐字节对拍通过。调优前后的小 M 带宽利用率、大 M 算力利用率及完整精度覆盖见[固定采样报告](benchmarks/performance_m_grid.md)。
 
 ![固定 M 采样：耗时、MBU 与 MFU](benchmarks/performance_m_grid.png)

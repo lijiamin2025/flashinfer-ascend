@@ -2011,7 +2011,7 @@ def run(x, x_scale, weight, weight_scale, group_list, group_list_type=1, beta=4.
             tile_rows = 160
         kernel = grouped_situ_fixed_kernel
     tiling = GmmTilingParams(
-        tm=tile_rows, experts=e, use_bf16=(e == 14 and m <= 3584), trim_tail=(e == 14 and m > 3584)
+        tm=tile_rows, experts=e, use_bf16=(e == 14 and m <= 3584 and tile_rows != 160), trim_tail=(e == 14 and m > 3584)
     )
     # Dynamic layout bindings permit reuse across different M, routes and operand addresses.
     with torch.npu.device(x.device):
