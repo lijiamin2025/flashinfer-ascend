@@ -94,7 +94,17 @@ y, y_scale = torch.ops._C_ascend.grouped_matmul_situ_quant_catlass(
 - **ACL Graph 捕获重放**：`E = 14`（`M = 256 / 512 / 926`）与 `E = 28`（`M = 896`）图捕获重放逐字节一致。
 - **PyTorch / Meta 回归**：`pytest tests/test_torch_dispatch.py` 156 项用例全部通过。
 
-## 950DT 性能实测：融合算子 vs `GMM + fast_situ_mx_quant` 拼接
+## 固定 M 采样复测（32～4K）
+
+按 M=32、64、128、256、512、1024、2048、4096 对 14 / 28 专家重新采集，共 16 个性能点。全部使用同一张空闲卡，`msopprof` 每项 8 次取后 5 次均值；本轮 32 项两路输出逐字节对拍通过。内核源码未修改，采集源码为 `34a1fd2`。
+
+![固定 M 采样：耗时、MBU 与 MFU](benchmarks/performance_m_grid.png)
+
+![GMM＋激活/量化与融合耗时拆解](benchmarks/performance_m_grid_breakdown.png)
+
+[本轮完整结果与测量口径](benchmarks/performance_m_grid.md) · [16 点 CSV](benchmarks/performance_m_grid.csv)。1K=1024；曲线为离散采样，不能据此保证每个整数 M 达到 80%。下方保留既有 108 点实测作为补充，两批数据分别标识。
+
+## 950DT 性能实测：融合算子 vs `GMM + fast_situ_mx_quant` 拼接（既有 108 点）
 
 固定分母口径：整芯峰值算力 `919 TFLOP/s`、带宽 `4 TB/s`（Ridge 拐点 `229.75 FLOP/Byte`），仅统计有效工作量；空闲单卡 1650 MHz 下对 14 / 28 专家各 54 个 `M` 由 `msopprof` 同卡配对采集 8 次取后 5 次设备耗时均值。
 
