@@ -876,7 +876,7 @@ def _epilogue_accum_and_prefetch_next_vec(
 ):
     rows = m // 2
     with tla.vector():
-        if tla.const_expr(pre_resolved or table_width <= 2048):
+        if tla.const_expr(pre_resolved or table_width <= 4096):
             if do_prefetch_next:
                 raw_a = tla.recast_ptr(bufs.ub_kv0, dtype=tla.UInt8)
                 raw_b = tla.recast_ptr(bufs.ub_otmp_full + 6144, dtype=tla.UInt8)
@@ -910,9 +910,14 @@ def _epilogue_accum_and_prefetch_next_vec(
                     )
                     tbl_layout = _vector_layout(table_width, 1)
                     lookup_next = tla.recast_ptr(bufs.ub_kv1, dtype=tla.Int32)
-                    ids_next = lookup_next + 2048
-                    hole_flag0 = lookup_next + 4096
-                    hole_flag1 = lookup_next + 4096 + VL
+                    if tla.const_expr(table_width <= 2048):
+                        ids_next = lookup_next + 2048
+                        hole_flag0 = lookup_next + 4096
+                        hole_flag1 = lookup_next + 4096 + VL
+                    else:
+                        ids_next = tla.recast_ptr(bufs.ub_o16, dtype=tla.Int32)
+                        hole_flag0 = ids_next + 2048
+                        hole_flag1 = ids_next + 2048 + VL
 
                     _accum_one_seg(sync, bufs, stats_slot, first, 0, rows)
                     _signal_pipe(sync.bc_m3m2)
@@ -1179,11 +1184,11 @@ def _pv_last_finish_96(
                             tla.copy(tla.make_tensor(partial_stats.ptr + p_row_base, ld), max_t)
                             tla.copy(tla.make_tensor(partial_stats.ptr + slots * 96 + p_row_base, ld), sum_t)
                             _signal_pipe(phy_m3v)
-                        m_o16.unlock(pipe=tla.arch.MTE3)
                         if even_seg:
-                            _set_both_aiv(o_free, tla.arch.VECTOR)
+                            _set_both_aiv(o_free, tla.arch.MTE3)
                         else:
-                            _set_both_aiv(s_free, tla.arch.VECTOR)
+                            _set_both_aiv(s_free, tla.arch.MTE3)
+                        m_o16.unlock(pipe=tla.arch.MTE3)
                     else:
                         if even_seg:
                             m_o16.lock(pipe=tla.arch.VECTOR)
@@ -1344,7 +1349,7 @@ def _run_token_heads(
 
         _vec_init_fast(bufs, rows)
 
-        enable_prefetch = pre_resolved or (table_width <= 2048)
+        enable_prefetch = pre_resolved or (table_width <= 4096)
         do_pref_i = tla.Int32(0)
         if can_prefetch_next:
             if tiles >= 2:
@@ -1354,7 +1359,7 @@ def _run_token_heads(
             if do_prefetch_next:
                 did_prefetch = tla.Int32(1)
         t0 = tile_shift if tla.const_expr(pre_resolved) else tla.Int32(0)
-        is_single_tile = tiles == 1 if tla.const_expr(has_caps) else False
+        is_single_tile = (tiles == 1) if tla.const_expr(has_caps or has_tail_split_k) else False
         if is_single_tile:
             with tla.vector():
                 need_t0 = True
