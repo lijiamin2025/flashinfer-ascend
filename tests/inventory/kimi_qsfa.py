@@ -3,7 +3,7 @@ from flashinfer.runtime import CapabilitySpec, InputSignature
 from tests.inventory import ReviewedKernel, shape_ranges
 
 AXES = (("T", "H", "Q"), ("P", "S", "N", "D"), ("T", "K"), ("B", "W"), ("B",), ("C",), ("T",))
-BOUNDS = {"T": (32,128), "H": (6,96), "Q": (576,576), "P": (1,524288), "S": (128,128),
+BOUNDS = {"T": (1,256), "H": (6,96), "Q": (576,576), "P": (1,524288), "S": (128,128),
           "N": (1,1), "D": (656,656), "K": (2048,2048), "B": (1,64), "W": (8,8192), "C": (2,65)}
 KERNELS = (ReviewedKernel(
     "catlass_dsl/attention/kimi_quant_sparse_flash_attention/Ascend950",

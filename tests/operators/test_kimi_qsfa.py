@@ -17,6 +17,31 @@ def test_t_is_total_queries_and_b_can_exceed_t():
     with pytest.raises(ValueError, match="offsets"):
         _validate(*args, 576 ** -.5, True)
 
+
+@pytest.mark.parametrize("heads", [6, 12, 96])
+def test_public_query_range_and_dispatch(heads, monkeypatch):
+    from flashinfer.attention.kimi_qsfa import kimi_quant_sparse_flash_attention
+    from flashinfer.runtime import DispatchError, HardwareSignature, dispatch
+    from tests.inventory.kimi_qsfa import KERNELS
+
+    monkeypatch.setenv("FLASHINFER_NPU_JIT_DISABLE", "0")
+    hardware = HardwareSignature("Ascend950", 32)
+    kernel = KERNELS[0]
+    for t in range(258):
+        shapes = ((t, heads, 576), (8, 128, 1, 656), (t, 2048), (1, 8), (1,), (2,), (t,))
+        signature = replace(kernel.smoke_signature, shapes=shapes)
+        args = tuple(torch.empty(shape, dtype=getattr(torch, dtype), device="meta")
+                     for shape, dtype in zip(shapes, signature.dtypes))
+        if t in (0, 257):
+            with pytest.raises(ValueError, match="1 <= T <= 256"):
+                kimi_quant_sparse_flash_attention(*args)
+            with pytest.raises(DispatchError):
+                dispatch(signature, hardware, backend="catlass_dsl")
+        else:
+            _validate(*args, 576 ** -0.5, True)
+            assert dispatch(signature, hardware, backend="catlass_dsl").kernel_id == kernel.kernel_id
+
+
 def test_validate_accepts_t36_h96():
     q = torch.empty((36, 96, 576), dtype=torch.bfloat16)
     kv = torch.empty((16, 128, 1, 656), dtype=torch.uint8)
